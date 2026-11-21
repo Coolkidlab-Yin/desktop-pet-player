@@ -1,0 +1,72 @@
+# 桌面寵物播放器（DesktopPet）
+
+一支通用的 Windows 桌面寵物程式。`DesktopPet.exe` 會讀旁邊 `pet\` 資料夾裡的圖，換一包圖就換一隻寵物，程式本身不用改。
+
+## 不想自己弄？用網頁版
+
+**[桌面寵物製作器](https://www.coolkidlab.com/workflows/desktop-pet-maker.html)**：照頁面上的指令請 ChatGPT 把你的寵物畫成動作圖，把圖丟進網頁，網頁會去背、切好、連同這支程式打包成 zip 給你下載。圖片只在你的瀏覽器裡處理，不會上傳。
+
+網頁打包時抓的就是這個 repo `player\` 資料夾裡的四個檔。
+
+## 第一次執行會看到 Windows 警告
+
+這支程式沒有購買程式碼簽章，所以第一次點開時 Windows 會跳出「Windows 已保護您的電腦」。按「其他資訊」再按「仍要執行」就能開。開了「智慧型應用程式控制」的電腦可能會直接擋下，沒有略過按鈕。
+
+不放心的話，原始碼在 `src\DesktopPet.cs`，可以照下面的方式自己建置。
+
+## 圖包格式
+
+`pet\` 是一層資料夾，檔名固定，圖一律用透明背景的 PNG。
+
+| 檔名 | 必備？ | 用途 |
+|---|---|---|
+| `idle.png` | 必備 | 正面待機圖 |
+| `pet.ini` | 選用 | 寵物名字，內容寫 `name=名字`（UTF-8）。沒有就叫「桌面小精靈」 |
+| `icon.ico` | 選用 | 右下角系統匣的圖示，沒有就用 Windows 預設圖示 |
+| `gaze-up-left.png` `gaze-up.png` `gaze-up-right.png` `gaze-left.png` `gaze-right.png` `gaze-down-left.png` `gaze-down.png` `gaze-down-right.png` | 選用 | 頭跟著滑鼠轉。八張要齊才會啟用，正中間那格用 `idle.png` |
+| `nod-up.png` `nod-down-1.png` `nod-down-2.png` `nod-down-3.png` `nod-rebound.png` | 選用 | 跟著電腦播的音樂點頭。五張要齊才會出現「音樂律動」選單 |
+| `walk-right.png` | 選用 | 有這張才會走路 |
+| `stand-right.png` | 選用 | 走路的第二格；沒有就只用 `walk-right.png` |
+| `run-right.png` | 選用 | 有這張才會跑步（跑步第二格借用 `walk-right.png`，沒有就只用自己） |
+| `sit.png` `sleep.png` `cuddle.png` | 選用 | 坐下、睡覺、撒嬌，各自獨立，有哪張就會做哪個動作 |
+
+規則：
+
+- 側面圖（檔名有 `-right` 的）一律畫成臉朝右，往左走時程式會自己翻面。
+- 所有圖都用原始像素大小、貼齊底部置中顯示。圖比 420×390 大時會等比例縮小。
+- 缺哪張圖就不做那個動作，選單也不會出現那一項。
+- 缺 `idle.png` 或有圖解不開時，程式會跳訊息告訴你是哪個檔案。
+
+## 它會做什麼、不會做什麼
+
+- 會讀：exe 旁邊的 `pet\` 資料夾。
+- 會寫：`%AppData%\DesktopPetPlayer\settings.ini`（位置、大小等設定）、`%LocalAppData%\DesktopPetPlayer\error.log`（出錯時）。
+- 勾選「開機自動啟動」時，會在登錄檔目前使用者的 Run 機碼寫一筆，取消勾選就刪掉。
+- 有音樂點頭圖時，會讀電腦正在播放的聲音大小來決定點頭節奏，聲音不會被錄下或存檔。
+- 不連網路。
+
+## 怎麼建置
+
+需要 Windows 內建的 .NET Framework 4.8，不用另外裝東西。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
+```
+
+產出 `dist\DesktopPet.exe`，並把對外發布的四個檔複製到 `player\`。建置不會放任何寵物圖，要自己把圖包放進 `dist\pet\`。
+
+每次建置出來的 exe 內容都會有些微不同（編譯器會寫入時間資訊），所以自己建的檔案指紋不會跟 `player\` 裡的一樣，這是正常的。
+
+## 命令列參數
+
+| 參數 | 作用 |
+|---|---|
+| `--pet <資料夾>` | 指定圖包位置。沒給就看環境變數 `DESKTOP_PET_ROOT`，再沒有就用 exe 旁邊的 `pet\` |
+| `--demo` | 示範模式，每 4～9 秒做一個動作（平常是 50～300 秒） |
+| `--debug-background` | 背景塗成深灰色，方便看視窗範圍 |
+| `--self-test` | 只檢查圖包能不能讀，成功回傳 0、失敗回傳 1 |
+| `--render-test` | 把待機畫面存成 PNG 後結束。存檔位置用環境變數 `DESKTOP_PET_RENDER_PATH` 指定 |
+
+## 授權
+
+MIT。音訊擷取用了 [NAudio](https://github.com/naudio/NAudio)（MIT），授權全文見 `THIRD-PARTY-NOTICES.md`。

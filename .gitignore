@@ -1,0 +1,4 @@
+dist/
+test-sheets/
+tools/make-beta-test-pack.ps1
+web/
