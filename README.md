@@ -14,6 +14,18 @@
 
 不放心的話，原始碼在 `src\DesktopPet.cs`，可以照下面的方式自己建置。
 
+## 核對檔案沒被動過
+
+`player\SHA256SUMS.txt` 列了四個檔的指紋。在放 exe 的資料夾開 PowerShell：
+
+```powershell
+Get-FileHash .\DesktopPet.exe -Algorithm SHA256
+```
+
+印出來的值跟清單一樣，就是這裡發布的原檔。兩個 NAudio DLL 跟 NuGet 官方套件 2.3.0（netstandard2.0）裡的檔案內容相同。
+
+想把桌寵分享給朋友，只傳 `pet\` 資料夾就好，程式請對方自己到網頁版或這裡下載。別人轉傳的 exe 沒辦法確認有沒有被動過。
+
 ## 圖包格式
 
 `pet\` 是一層資料夾，檔名固定，圖一律用透明背景的 PNG。
@@ -36,11 +48,12 @@
 - 所有圖都用原始像素大小、貼齊底部置中顯示。圖比 420×390 大時會等比例縮小。
 - 缺哪張圖就不做那個動作，選單也不會出現那一項。
 - 缺 `idle.png` 或有圖解不開時，程式會跳訊息告訴你是哪個檔案。
+- 每張圖每邊最多 2048 像素、檔案 10 MB 以內，而且必須是 PNG。超過就不讀，免得別人傳來的怪圖把記憶體吃光。
 
 ## 它會做什麼、不會做什麼
 
-- 會讀：exe 旁邊的 `pet\` 資料夾。
-- 會寫：`%AppData%\DesktopPetPlayer\settings.ini`（位置、大小等設定）、`%LocalAppData%\DesktopPetPlayer\error.log`（出錯時）。
+- 會讀：exe 旁邊的 `pet\` 資料夾（或你用 `--pet`、環境變數另外指定的資料夾）。
+- 會寫：`%AppData%\DesktopPetPlayer\settings.ini`（位置、大小等設定）、`%LocalAppData%\DesktopPetPlayer\error.log`（出錯時）。只有加 `--render-test` 時會另存一張 PNG。
 - 勾選「開機自動啟動」時，會在登錄檔目前使用者的 Run 機碼寫一筆，取消勾選就刪掉。
 - 有音樂點頭圖時，會讀電腦正在播放的聲音大小來決定點頭節奏，聲音不會被錄下或存檔。
 - 不連網路。

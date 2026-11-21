@@ -283,15 +283,36 @@ namespace DesktopPetPlayer
                 Path.Combine(PetDirectory, name));
         }
 
+        // 圖包可能是別人傳來的：先看檔案大小與宣告的寬高再解碼，
+        // 免得一張很小的檔案宣告超大尺寸，解開就把記憶體吃光。
+        private const long MaxImageBytes = 10L * 1024 * 1024;
+        private const int MaxImageSide = 2048;
+        private const long MaxIconBytes = 2L * 1024 * 1024;
+        private const long MaxIniBytes = 4096;
+        private const int MaxNameLength = 30;
+
         private void Load(string name)
         {
             string path = Path.Combine(PetDirectory, name);
             BitmapImage image = new BitmapImage();
             try
             {
+                if (new FileInfo(path).Length > MaxImageBytes)
+                {
+                    throw new InvalidDataException("圖包裡的圖檔案太大（上限 10 MB）：" + path);
+                }
                 // 用 StreamSource 而非 Uri：路徑含 # 或 % 時 Uri 會解錯。
                 using (FileStream stream = File.OpenRead(path))
                 {
+                    // DelayCreation：只讀檔頭拿寬高，不解像素。限定 PNG 解碼器，不讓其他格式混進來。
+                    BitmapFrame header = new PngBitmapDecoder(
+                        stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+                    if (header.PixelWidth > MaxImageSide || header.PixelHeight > MaxImageSide)
+                    {
+                        throw new InvalidDataException(
+                            "圖包裡的圖尺寸太大（每邊上限 " + MaxImageSide + " 像素）：" + path);
+                    }
+                    stream.Position = 0;
                     image.BeginInit();
                     image.CacheOption = BitmapCacheOption.OnLoad;
                     image.CreateOptions = BitmapCreateOptions.PreservePixelFormat;
@@ -299,6 +320,10 @@ namespace DesktopPetPlayer
                     image.EndInit();
                 }
                 image.Freeze();
+            }
+            catch (InvalidDataException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -336,6 +361,10 @@ namespace DesktopPetPlayer
 
             if (File.Exists(IconPath))
             {
+                if (new FileInfo(IconPath).Length > MaxIconBytes)
+                {
+                    throw new InvalidDataException("圖包裡的圖示檔案太大（上限 2 MB）：" + IconPath);
+                }
                 try
                 {
                     using (new Drawing.Icon(IconPath))
@@ -349,7 +378,8 @@ namespace DesktopPetPlayer
             }
 
             string iniPath = Path.Combine(PetDirectory, "pet.ini");
-            if (File.Exists(iniPath))
+            // 太大的 pet.ini 不讀，名字用預設值。
+            if (File.Exists(iniPath) && new FileInfo(iniPath).Length <= MaxIniBytes)
             {
                 foreach (string rawLine in File.ReadAllLines(iniPath, System.Text.Encoding.UTF8))
                 {
@@ -360,7 +390,10 @@ namespace DesktopPetPlayer
                             StringComparison.OrdinalIgnoreCase) &&
                         line.Substring(separator + 1).Trim().Length > 0)
                     {
-                        PetName = line.Substring(separator + 1).Trim();
+                        string petName = line.Substring(separator + 1).Trim();
+                        PetName = petName.Length > MaxNameLength
+                            ? petName.Substring(0, MaxNameLength)
+                            : petName;
                     }
                 }
             }
