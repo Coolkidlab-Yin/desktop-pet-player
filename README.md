@@ -4,7 +4,7 @@
 
 ## 不想自己弄？用網頁版
 
-**[桌面寵物製作器](https://www.coolkidlab.com/workflows/desktop-pet-maker.html)**：照頁面上的指令請 ChatGPT 把你的寵物畫成動作圖，把圖丟進網頁，網頁會去背、切好、連同這支程式打包成 zip 給你下載。圖片只在你的瀏覽器裡處理，不會上傳。
+**[Windows 桌面小精靈製作器（網頁版）](https://www.coolkidlab.com/workflows/windows-desktop-pet-builder.html)**：照頁面上的指令請 ChatGPT 把你的寵物畫成動作圖，把圖丟進網頁，網頁會去背、切好、連同這支程式打包成 zip 給你下載。圖片只在你的瀏覽器裡處理，不會上傳。
 
 網頁打包時抓的就是這個 repo `player\` 資料夾裡的四個檔。
 
