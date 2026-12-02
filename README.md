@@ -6,7 +6,7 @@
 
 **[Windows 桌面小精靈製作器（網頁版）](https://www.coolkidlab.com/workflows/windows-desktop-pet-builder.html)**：照頁面上的指令請 ChatGPT 把你的寵物畫成動作圖，把圖丟進網頁，網頁會去背、切好、連同這支程式打包成 zip 給你下載。圖片只在你的瀏覽器裡處理，不會上傳。
 
-網頁打包時抓的就是這個 repo `player\` 資料夾裡的四個檔。
+網頁打包時抓的就是這個 repo `player\` 資料夾裡的四個檔，內容與同版本 Release 的附件逐位元相同。
 
 ## 第一次執行會看到 Windows 警告
 
@@ -23,6 +23,14 @@ Get-FileHash .\DesktopPet.exe -Algorithm SHA256
 ```
 
 印出來的值跟清單一樣，就是這裡發布的原檔。兩個 NAudio DLL 跟 NuGet 官方套件 2.3.0（netstandard2.0）裡的檔案內容相同。
+
+從 1.1.0 起，`DesktopPet.exe` 由 GitHub Actions 從這個 repo 的原始碼建置，每個 [Release](https://github.com/Coolkidlab-Yin/desktop-pet-player/releases) 都附出處證明。裝了 GitHub CLI 可以驗這個檔案確實是這裡的建置流程產出的：
+
+```powershell
+gh attestation verify .\DesktopPet.exe --repo Coolkidlab-Yin/desktop-pet-player --signer-workflow Coolkidlab-Yin/desktop-pet-player/.github/workflows/release.yml
+```
+
+程式啟動時會自己核對旁邊兩個 NAudio DLL 的指紋，不符就不執行；資料夾裡多出 `DesktopPet.exe.config` 也會拒絕啟動。官方下載來源與回報方式見 [SECURITY.md](SECURITY.md)。
 
 想把桌寵分享給朋友，只傳 `pet\` 資料夾就好，程式請對方自己到網頁版或這裡下載。別人轉傳的 exe 沒辦法確認有沒有被動過。
 
@@ -52,11 +60,20 @@ Get-FileHash .\DesktopPet.exe -Algorithm SHA256
 
 ## 它會做什麼、不會做什麼
 
-- 會讀：exe 旁邊的 `pet\` 資料夾（或你用 `--pet`、環境變數另外指定的資料夾）。
-- 會寫：`%AppData%\DesktopPetPlayer\settings.ini`（位置、大小等設定）、`%LocalAppData%\DesktopPetPlayer\error.log`（出錯時）。只有加 `--render-test` 時會另存一張 PNG。
+- 會讀：exe 旁邊的 `pet\` 資料夾（或你用 `--pet`、環境變數另外指定的資料夾）。圖包路徑不能是網路位置：`\\伺服器\資料夾` 這種路徑和網路磁碟機都會被拒絕。
+- 會寫：`%AppData%\DesktopPetPlayer\settings.ini`（位置、大小等設定）、`%LocalAppData%\DesktopPetPlayer\error.log`（出錯時，超過 1 MB 會清掉重來）。
 - 勾選「開機自動啟動」時，會在登錄檔目前使用者的 Run 機碼寫一筆，取消勾選就刪掉。
-- 有音樂點頭圖時，會讀電腦正在播放的聲音大小來決定點頭節奏，聲音不會被錄下或存檔。
-- 不連網路。
+- 「音樂律動」預設關閉（從 1.0 升級上來的也會先關掉一次）。有音樂點頭圖、而且你在右鍵選單把它打開之後，才會讀電腦正在播放的聲音大小來決定點頭節奏，聲音不會被錄下或存檔。
+- 不連網路、不啟動其他程式、不讀鍵盤輸入、不截圖，也不需要系統管理員權限。
+
+## 怎麼移除
+
+1. 有勾「開機自動啟動」的話，先在寵物身上按右鍵取消勾選（這會刪掉登錄檔那一筆）。
+2. 在寵物身上按右鍵選「離開」。
+3. 刪掉放 `DesktopPet.exe` 的資料夾。
+4. 想連設定一起清掉，再刪 `%AppData%\DesktopPetPlayer` 與 `%LocalAppData%\DesktopPetPlayer` 兩個資料夾。
+
+這支程式沒有安裝檔，除了上面列的位置，不會在電腦其他地方留東西。
 
 ## 怎麼建置
 
@@ -66,9 +83,15 @@ Get-FileHash .\DesktopPet.exe -Algorithm SHA256
 powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
 ```
 
-產出 `dist\DesktopPet.exe`，並把對外發布的四個檔複製到 `player\`。建置不會放任何寵物圖，要自己把圖包放進 `dist\pet\`。
+產出 `dist\DesktopPet.exe`。建置不會放任何寵物圖，要自己把圖包放進 `dist\pet\`。建置前會先核對 `lib\naudio\2.3.0\` 兩個 DLL 的指紋。
 
-每次建置出來的 exe 內容都會有些微不同（編譯器會寫入時間資訊），所以自己建的檔案指紋不會跟 `player\` 裡的一樣，這是正常的。
+用 Windows 內建的舊編譯器建，每次的 exe 內容都會有些微不同（編譯器會寫入時間資訊），指紋不會跟發布版一樣，這是正常的。
+
+發布版不是在個人電腦上建的：推 `v*` 標籤時，[GitHub Actions](.github/workflows/release.yml) 用 Visual Studio 附的 Roslyn 編譯器加 `/deterministic` 建置，連建兩次確認結果相同，再產生出處證明並發佈成 Release。想自己重現同一顆 exe，要用同一版編譯器（版本寫在每個 Release 的說明裡）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Compiler "<Roslyn csc.exe 的路徑>" -Deterministic
+```
 
 ## 命令列參數
 
@@ -76,9 +99,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
 |---|---|
 | `--pet <資料夾>` | 指定圖包位置。沒給就看環境變數 `DESKTOP_PET_ROOT`，再沒有就用 exe 旁邊的 `pet\` |
 | `--demo` | 示範模式，每 4～9 秒做一個動作（平常是 50～300 秒） |
-| `--debug-background` | 背景塗成深灰色，方便看視窗範圍 |
-| `--self-test` | 只檢查圖包能不能讀，成功回傳 0、失敗回傳 1 |
-| `--render-test` | 把待機畫面存成 PNG 後結束。存檔位置用環境變數 `DESKTOP_PET_RENDER_PATH` 指定 |
+| `--self-test` | 只檢查程式檔案與圖包，不開視窗。回傳 0：都正常；1：圖包有問題；2：已經有一隻在執行；3：程式檔案不完整或被改過 |
+
+`--debug-background`（背景塗成深灰色）與 `--render-test`（把待機畫面存成 PNG）只在除錯建置（`build.ps1 -DebugBuild`）裡有，發布版沒有。
 
 ## 授權
 

@@ -3,6 +3,11 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -16,6 +21,14 @@ using NAudio.Wave;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
 
+[assembly: AssemblyTitle("DesktopPet")]
+[assembly: AssemblyProduct("DesktopPet")]
+[assembly: AssemblyCompany("Coolkid Lab")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Coolkid Lab")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace DesktopPetPlayer
 {
     public static class Program
@@ -27,14 +40,132 @@ namespace DesktopPetPlayer
         // 用 --pet 指定的圖包完整路徑；開機啟動登錄時要帶上同一個參數。
         internal static string PetArgument;
 
+        private const string OfficialPage =
+            "https://www.coolkidlab.com/workflows/windows-desktop-pet-builder.html";
+        private const uint LoadLibrarySearchSystem32 = 0x00000800;
+
+        // 與 lib\naudio\2.3.0 內的官方檔案逐位元組相同；build.ps1 也核對同一組值。
+        private static readonly string[] AudioLibraryNames = { "NAudio.Core.dll", "NAudio.Wasapi.dll" };
+        private static readonly string[] AudioLibraryHashes =
+        {
+            "4f8d8c4140146674b103c8a3c46fbc4c768a86c0012a167168e3f7da2b3e5c09",
+            "a05e371abf96195770ac4f84653d987d63731fed528e98c7fe0d10ce66e37d7e"
+        };
+
+        // 核對後一直開著（只允許別人讀），行程期間檔案無法被換掉。
+        private static FileStream[] _verifiedAudioLibraries;
+        internal static string[] VerifiedAudioLibraryPaths;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetDefaultDllDirectories(uint directoryFlags);
+
+        // Main 與 VerifyInstallation 不得碰任何 NAudio 型別：核對要在組件載入之前跑完。
         [STAThread]
         private static int Main(string[] args)
         {
+            try
+            {
+                SetDefaultDllDirectories(LoadLibrarySearchSystem32);
+            }
+            catch (Exception)
+            {
+                // 舊系統沒有這個 API 時照常啟動。
+            }
+
+            if (args == null)
+            {
+                args = new string[0];
+            }
+            if (!VerifyInstallation())
+            {
+                bool quiet = args.Any(delegate(string value)
+                {
+                    return string.Equals(value, "--self-test", StringComparison.OrdinalIgnoreCase);
+                });
+                if (!quiet)
+                {
+                    MessageBox.Show(
+                        "程式檔案不完整或被改過，請回官方頁面重新下載：\n" + OfficialPage,
+                        "桌面寵物", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+                return 3;
+            }
             return Run(args);
         }
 
+        private static bool VerifyInstallation()
+        {
+            FileStream[] streams = new FileStream[AudioLibraryNames.Length];
+            string[] paths = new string[AudioLibraryNames.Length];
+            bool ok = false;
+            try
+            {
+                // 設定檔可以把組件導去別處，正式發布不帶它。
+                // 兩個路徑都看：前者是慣例位置，後者是 CLR 實際會讀的那一個。
+                string configFile = AppDomain.CurrentDomain.SetupInformation.ConfigurationFile;
+                if (File.Exists(Assembly.GetExecutingAssembly().Location + ".config") ||
+                    (!string.IsNullOrEmpty(configFile) && File.Exists(configFile)))
+                {
+                    return false;
+                }
+                for (int i = 0; i < AudioLibraryNames.Length; i++)
+                {
+                    paths[i] = Path.GetFullPath(
+                        Path.Combine(AppDomain.CurrentDomain.BaseDirectory, AudioLibraryNames[i]));
+                    streams[i] = new FileStream(paths[i], FileMode.Open, FileAccess.Read, FileShare.Read);
+                    byte[] hash;
+                    using (SHA256CryptoServiceProvider sha = new SHA256CryptoServiceProvider())
+                    {
+                        hash = sha.ComputeHash(streams[i]);
+                    }
+                    StringBuilder hex = new StringBuilder(hash.Length * 2);
+                    foreach (byte b in hash)
+                    {
+                        hex.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                    }
+                    if (!string.Equals(hex.ToString(), AudioLibraryHashes[i], StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+                }
+                _verifiedAudioLibraries = streams;
+                VerifiedAudioLibraryPaths = paths;
+                ok = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Write(ex);
+                return false;
+            }
+            finally
+            {
+                if (!ok)
+                {
+                    foreach (FileStream stream in streams)
+                    {
+                        if (stream != null)
+                        {
+                            stream.Dispose();
+                        }
+                    }
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static int Run(string[] args)
         {
+            AppDomain.CurrentDomain.UnhandledException += delegate(
+                object sender, UnhandledExceptionEventArgs eventArgs)
+            {
+                Exception unhandled = eventArgs.ExceptionObject as Exception;
+                if (unhandled != null)
+                {
+                    ErrorLog.Write(unhandled);
+                }
+            };
             if (args == null)
             {
                 args = new string[0];
@@ -47,6 +178,7 @@ namespace DesktopPetPlayer
             {
                 return string.Equals(value, "--self-test", StringComparison.OrdinalIgnoreCase);
             });
+#if DEBUG
             bool debugBackground = args.Any(delegate(string value)
             {
                 return string.Equals(value, "--debug-background", StringComparison.OrdinalIgnoreCase);
@@ -55,6 +187,11 @@ namespace DesktopPetPlayer
             {
                 return string.Equals(value, "--render-test", StringComparison.OrdinalIgnoreCase);
             });
+#else
+            // 測試旗標只在 DEBUG 建置有效。
+            bool debugBackground = false;
+            bool renderTest = false;
+#endif
 
             bool createdNew;
             using (Mutex mutex = new Mutex(true, MutexName, out createdNew))
@@ -94,7 +231,7 @@ namespace DesktopPetPlayer
                         if (!renderTest)
                         {
                             MessageBox.Show(
-                                "桌面寵物遇到未預期錯誤，錯誤已記錄在：\n" + ErrorLog.LogPath,
+                                "桌面寵物遇到未預期錯誤，錯誤已記錄在：\n" + ErrorLog.DisplayPath,
                                 assets.PetName, MessageBoxButton.OK, MessageBoxImage.Error);
                         }
                         app.Shutdown(1);
@@ -146,7 +283,7 @@ namespace DesktopPetPlayer
                     {
                         MessageBox.Show(
                             "桌面寵物啟動失敗：\n" + ex.Message +
-                            "\n\n錯誤已記錄在：\n" + ErrorLog.LogPath,
+                            "\n\n錯誤已記錄在：\n" + ErrorLog.DisplayPath,
                             "桌面寵物", MessageBoxButton.OK, MessageBoxImage.Error);
                     }
                     return 1;
@@ -167,7 +304,7 @@ namespace DesktopPetPlayer
                 {
                     throw new ArgumentException("--pet 後面要接圖包資料夾的路徑。");
                 }
-                string full = Path.GetFullPath(args[i + 1]);
+                string full = ToLocalFullPath(args[i + 1]);
                 if (full.EndsWith("\\", StringComparison.Ordinal))
                 {
                     // 避免登錄成 "C:\pet\" 時結尾反斜線把引號吃掉。
@@ -180,9 +317,35 @@ namespace DesktopPetPlayer
             string fromEnvironment = Environment.GetEnvironmentVariable("DESKTOP_PET_ROOT");
             if (!string.IsNullOrWhiteSpace(fromEnvironment))
             {
-                return Path.GetFullPath(fromEnvironment);
+                return ToLocalFullPath(fromEnvironment);
             }
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pet");
+        }
+
+        // 圖包只能放在本機磁碟：網路位置與裝置路徑一律拒絕（也避免被寫進開機啟動機碼）。
+        // 只做字串判斷與本機磁碟類型查詢，不碰檔案系統。
+        private static string ToLocalFullPath(string value)
+        {
+            const string message = "圖包資料夾必須放在這台電腦的磁碟上，不支援網路位置或裝置路徑。";
+            string raw = value.Trim().Replace('/', '\\');
+            if (raw.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                throw new ArgumentException(message);
+            }
+            string full = Path.GetFullPath(raw);
+            if (full.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                throw new ArgumentException(message);
+            }
+            // 只接受「磁碟代號:\」開頭；\??\ 這類其他寫法不靠後面的例外碰巧擋下。
+            string root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root) || root.Length != 3 || !char.IsLetter(root[0]) ||
+                root[1] != ':' || root[2] != '\\' ||
+                new DriveInfo(root).DriveType == DriveType.Network)
+            {
+                throw new ArgumentException(message);
+            }
+            return full;
         }
 
         internal static bool TrySignalActivationEvent(
@@ -243,13 +406,13 @@ namespace DesktopPetPlayer
             "nod-up.png", "nod-down-1.png", "nod-down-2.png", "nod-down-3.png", "nod-rebound.png"
         };
 
-        private readonly Dictionary<string, BitmapImage> _cache;
+        private readonly Dictionary<string, BitmapSource> _cache;
 
         public AssetCatalog(string petDirectory)
         {
             PetDirectory = petDirectory;
             PetName = "桌面小精靈";
-            _cache = new Dictionary<string, BitmapImage>(StringComparer.OrdinalIgnoreCase);
+            _cache = new Dictionary<string, BitmapSource>(StringComparer.OrdinalIgnoreCase);
         }
 
         public string PetDirectory { get; private set; }
@@ -271,16 +434,14 @@ namespace DesktopPetPlayer
             return names.All(Has);
         }
 
-        public BitmapImage Get(string name)
+        public BitmapSource Get(string name)
         {
-            BitmapImage cached;
+            BitmapSource cached;
             if (_cache.TryGetValue(name, out cached))
             {
                 return cached;
             }
-            throw new FileNotFoundException(
-                "找不到圖包裡的圖：" + Path.Combine(PetDirectory, name),
-                Path.Combine(PetDirectory, name));
+            throw new FileNotFoundException("找不到圖包裡的圖：" + name, name);
         }
 
         // 圖包可能是別人傳來的：先看檔案大小與宣告的寬高再解碼，
@@ -294,30 +455,31 @@ namespace DesktopPetPlayer
         private void Load(string name)
         {
             string path = Path.Combine(PetDirectory, name);
-            BitmapImage image = new BitmapImage();
+            BitmapSource image;
             try
             {
-                if (new FileInfo(path).Length > MaxImageBytes)
+                // 開檔後同一個 stream 檢查大小再解碼；FileShare.Read 讓別人在這期間改不了檔。
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    throw new InvalidDataException("圖包裡的圖檔案太大（上限 10 MB）：" + path);
-                }
-                // 用 StreamSource 而非 Uri：路徑含 # 或 % 時 Uri 會解錯。
-                using (FileStream stream = File.OpenRead(path))
-                {
+                    if (stream.Length > MaxImageBytes)
+                    {
+                        throw new InvalidDataException("圖包裡的圖檔案太大（上限 10 MB）：" + name);
+                    }
                     // DelayCreation：只讀檔頭拿寬高，不解像素。限定 PNG 解碼器，不讓其他格式混進來。
                     BitmapFrame header = new PngBitmapDecoder(
-                        stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+                        stream,
+                        BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile,
+                        BitmapCacheOption.None).Frames[0];
                     if (header.PixelWidth > MaxImageSide || header.PixelHeight > MaxImageSide)
                     {
                         throw new InvalidDataException(
-                            "圖包裡的圖尺寸太大（每邊上限 " + MaxImageSide + " 像素）：" + path);
+                            "圖包裡的圖尺寸太大（每邊上限 " + MaxImageSide + " 像素）：" + name);
                     }
                     stream.Position = 0;
-                    image.BeginInit();
-                    image.CacheOption = BitmapCacheOption.OnLoad;
-                    image.CreateOptions = BitmapCreateOptions.PreservePixelFormat;
-                    image.StreamSource = stream;
-                    image.EndInit();
+                    image = new PngBitmapDecoder(
+                        stream,
+                        BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile,
+                        BitmapCacheOption.OnLoad).Frames[0];
                 }
                 image.Freeze();
             }
@@ -328,26 +490,30 @@ namespace DesktopPetPlayer
             catch (Exception ex)
             {
                 throw new InvalidDataException(
-                    "圖包裡的圖解不開（可能不是正常的 PNG）：" + path, ex);
+                    "圖包裡的圖解不開（可能不是正常的 PNG）：" + name, ex);
             }
             if (image.PixelWidth <= 0 || image.PixelHeight <= 0)
             {
-                throw new InvalidDataException("圖包裡的圖尺寸無效：" + path);
+                throw new InvalidDataException("圖包裡的圖尺寸無效：" + name);
             }
             _cache[name] = image;
         }
+
+        // 驗證過的 icon.ico 內容；系統匣圖示從這裡建，不再從路徑重讀。
+        public byte[] IconBytes { get; private set; }
 
         public void ValidateAll()
         {
             if (!Directory.Exists(PetDirectory))
             {
-                throw new DirectoryNotFoundException("找不到圖包資料夾：" + PetDirectory);
+                throw new DirectoryNotFoundException(
+                    "找不到圖包資料夾：" + Path.GetFileName(Path.GetFullPath(PetDirectory)));
             }
 
             string idlePath = Path.Combine(PetDirectory, Idle);
             if (!File.Exists(idlePath))
             {
-                throw new FileNotFoundException("找不到圖包必備的圖：" + idlePath, idlePath);
+                throw new FileNotFoundException("找不到圖包必備的圖：" + Idle, Idle);
             }
             Load(Idle);
 
@@ -361,42 +527,109 @@ namespace DesktopPetPlayer
 
             if (File.Exists(IconPath))
             {
-                if (new FileInfo(IconPath).Length > MaxIconBytes)
+                byte[] iconBytes;
+                using (FileStream stream = new FileStream(IconPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    throw new InvalidDataException("圖包裡的圖示檔案太大（上限 2 MB）：" + IconPath);
+                    if (stream.Length > MaxIconBytes)
+                    {
+                        throw new InvalidDataException("圖包裡的圖示檔案太大（上限 2 MB）：icon.ico");
+                    }
+                    iconBytes = new byte[stream.Length];
+                    int offset = 0;
+                    while (offset < iconBytes.Length)
+                    {
+                        int read = stream.Read(iconBytes, offset, iconBytes.Length - offset);
+                        if (read <= 0)
+                        {
+                            throw new InvalidDataException("圖包裡的圖示讀取不完整：icon.ico");
+                        }
+                        offset += read;
+                    }
                 }
                 try
                 {
-                    using (new Drawing.Icon(IconPath))
+                    using (new Drawing.Icon(new MemoryStream(iconBytes)))
                     {
                     }
                 }
                 catch (Exception ex)
                 {
-                    throw new InvalidDataException("圖包裡的圖示解不開：" + IconPath, ex);
+                    throw new InvalidDataException("圖包裡的圖示解不開：icon.ico", ex);
                 }
+                IconBytes = iconBytes;
             }
 
             string iniPath = Path.Combine(PetDirectory, "pet.ini");
             // 太大的 pet.ini 不讀，名字用預設值。
-            if (File.Exists(iniPath) && new FileInfo(iniPath).Length <= MaxIniBytes)
+            if (File.Exists(iniPath))
             {
-                foreach (string rawLine in File.ReadAllLines(iniPath, System.Text.Encoding.UTF8))
+                using (FileStream stream = new FileStream(iniPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    string line = rawLine.Trim();
-                    int separator = line.IndexOf('=');
-                    if (separator > 0 &&
-                        string.Equals(line.Substring(0, separator).Trim(), "name",
-                            StringComparison.OrdinalIgnoreCase) &&
-                        line.Substring(separator + 1).Trim().Length > 0)
+                    if (stream.Length <= MaxIniBytes)
                     {
-                        string petName = line.Substring(separator + 1).Trim();
-                        PetName = petName.Length > MaxNameLength
-                            ? petName.Substring(0, MaxNameLength)
-                            : petName;
+                        using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+                        {
+                            string rawLine;
+                            while ((rawLine = reader.ReadLine()) != null)
+                            {
+                                string line = rawLine.Trim();
+                                int separator = line.IndexOf('=');
+                                if (separator > 0 &&
+                                    string.Equals(line.Substring(0, separator).Trim(), "name",
+                                        StringComparison.OrdinalIgnoreCase))
+                                {
+                                    string petName = SanitizeName(line.Substring(separator + 1));
+                                    if (petName.Length > 0)
+                                    {
+                                        PetName = petName;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        // 拿掉控制字元、雙向文字等格式字元、未指派碼位、孤立代理字元與分行符號，再截到 30 字。
+        internal static string SanitizeName(string value)
+        {
+            StringBuilder kept = new StringBuilder(value.Length);
+            for (int i = 0; i < value.Length; i++)
+            {
+                bool pair = char.IsSurrogatePair(value, i);
+                UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(value, i);
+                bool drop =
+                    category == UnicodeCategory.Control ||
+                    category == UnicodeCategory.Format ||
+                    category == UnicodeCategory.OtherNotAssigned ||
+                    category == UnicodeCategory.Surrogate ||
+                    category == UnicodeCategory.LineSeparator ||
+                    category == UnicodeCategory.ParagraphSeparator;
+                if (!drop)
+                {
+                    kept.Append(value[i]);
+                    if (pair)
+                    {
+                        kept.Append(value[i + 1]);
+                    }
+                }
+                if (pair)
+                {
+                    i++;
+                }
+            }
+            string result = kept.ToString().Trim();
+            if (result.Length > MaxNameLength)
+            {
+                int cut = MaxNameLength;
+                if (char.IsHighSurrogate(result[cut - 1]))
+                {
+                    cut--;
+                }
+                result = result.Substring(0, cut).Trim();
+            }
+            return result;
         }
     }
 
@@ -458,6 +691,7 @@ namespace DesktopPetPlayer
                     return;
                 }
 
+                VerifyAudioLibraryLocations();
                 WasapiLoopbackCapture capture = new WasapiLoopbackCapture();
                 capture.DataAvailable += CaptureDataAvailable;
                 capture.RecordingStopped += CaptureRecordingStopped;
@@ -473,6 +707,22 @@ namespace DesktopPetPlayer
                     capture.Dispose();
                     throw;
                 }
+            }
+        }
+
+        // 防 GAC 或設定把組件導去別處：實際載入的必須是啟動時核對過的那兩個檔。
+        private static void VerifyAudioLibraryLocations()
+        {
+            string[] verified = Program.VerifiedAudioLibraryPaths;
+            string core = typeof(WaveFormat).Assembly.Location;
+            string wasapi = typeof(WasapiLoopbackCapture).Assembly.Location;
+            if (verified == null || verified.Length != 2 ||
+                string.IsNullOrEmpty(core) || string.IsNullOrEmpty(wasapi) ||
+                !string.Equals(Path.GetFullPath(core), verified[0], StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Path.GetFullPath(wasapi), verified[1], StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    "音訊組件的載入位置與啟動時核對的不同，音樂律動不啟動：" + core + " | " + wasapi);
             }
         }
 
@@ -638,7 +888,10 @@ namespace DesktopPetPlayer
         private readonly System.Diagnostics.Stopwatch _frameClock;
         private readonly DispatcherTimer _frameTimer;
         private readonly DispatcherTimer _singleClickTimer;
+#if DEBUG
         private DispatcherTimer _renderTestTimer;
+#endif
+        private Drawing.Icon _customTrayIcon;
         private readonly Canvas _stage;
         private readonly Canvas _idleLayer;
         private readonly Image _bodyImage;
@@ -654,8 +907,8 @@ namespace DesktopPetPlayer
         private readonly Forms.NotifyIcon _trayIcon;
         private readonly PetSettings _settings;
         private readonly MusicReactiveAudioAnalyzer _musicAnalyzer;
-        private readonly BitmapImage[] _gazeFullFrames;
-        private readonly BitmapImage[] _musicNodFullFrames;
+        private readonly BitmapSource[] _gazeFullFrames;
+        private readonly BitmapSource[] _musicNodFullFrames;
 
         private PetState _state;
         private DateTime _stateStarted;
@@ -822,7 +1075,7 @@ namespace DesktopPetPlayer
             Closing += WindowClosing;
         }
 
-        private static Image CreateImage(BitmapImage source)
+        private static Image CreateImage(BitmapSource source)
         {
             Image image = new Image();
             image.Source = source;
@@ -834,7 +1087,7 @@ namespace DesktopPetPlayer
         }
 
         // 所有圖都以原始像素大小、底部置中畫在 stage 上；比 stage 大才等比例縮小。
-        private static void PlaceOnStage(Image image, BitmapImage frame)
+        private static void PlaceOnStage(Image image, BitmapSource frame)
         {
             double fit = Math.Min(1.0, Math.Min(
                 StageWidth / frame.PixelWidth, StageHeight / frame.PixelHeight));
@@ -844,7 +1097,7 @@ namespace DesktopPetPlayer
             Canvas.SetTop(image, StageHeight - image.Height);
         }
 
-        private void SetBodyFrame(BitmapImage frame)
+        private void SetBodyFrame(BitmapSource frame)
         {
             _bodyImage.Source = frame;
             PlaceOnStage(_bodyImage, frame);
@@ -867,6 +1120,7 @@ namespace DesktopPetPlayer
             {
                 StartMusicReactiveCapture();
             }
+#if DEBUG
             if (_renderTest)
             {
                 _renderTestTimer = new DispatcherTimer();
@@ -880,8 +1134,10 @@ namespace DesktopPetPlayer
                 };
                 _renderTestTimer.Start();
             }
+#endif
         }
 
+#if DEBUG
         internal void CaptureVisualTree()
         {
             int width = Math.Max(1, (int)Math.Ceiling(StageWidth));
@@ -927,6 +1183,7 @@ namespace DesktopPetPlayer
             }
             UpdateLayout();
         }
+#endif
 
         private void WindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
@@ -938,16 +1195,22 @@ namespace DesktopPetPlayer
             _isClosing = true;
             _frameTimer.Stop();
             _singleClickTimer.Stop();
+#if DEBUG
             if (_renderTestTimer != null)
             {
                 _renderTestTimer.Stop();
             }
+#endif
             _musicAnalyzer.Dispose();
 
             SaveCurrentSettings();
 
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
+            if (_customTrayIcon != null)
+            {
+                _customTrayIcon.Dispose();
+            }
             Application.Current.Shutdown();
         }
 
@@ -963,11 +1226,12 @@ namespace DesktopPetPlayer
             icon.Text = _petName.Length > 63 ? _petName.Substring(0, 63) : _petName;
             icon.Visible = true;
             icon.Icon = Drawing.SystemIcons.Application;
-            if (File.Exists(_assets.IconPath))
+            if (_assets.IconBytes != null)
             {
                 try
                 {
-                    icon.Icon = new Drawing.Icon(_assets.IconPath);
+                    _customTrayIcon = new Drawing.Icon(new MemoryStream(_assets.IconBytes));
+                    icon.Icon = _customTrayIcon;
                 }
                 catch (Exception ex)
                 {
@@ -1655,7 +1919,7 @@ namespace DesktopPetPlayer
         {
             int safeRow = Math.Max(0, Math.Min(2, row));
             int safeColumn = Math.Max(0, Math.Min(2, column));
-            BitmapImage frame =
+            BitmapSource frame =
                 _gazeFullFrames[safeRow * 3 + safeColumn];
             if (_bodyImage.Source == frame)
             {
@@ -1839,7 +2103,7 @@ namespace DesktopPetPlayer
                 0, Math.Min(_musicNodFullFrames.Length, frameIndex));
             if (safeIndex == 0)
             {
-                BitmapImage restFrame = _musicReactiveEnabled
+                BitmapSource restFrame = _musicReactiveEnabled
                     ? _musicNodFullFrames[_musicNodFullFrames.Length - 1]
                     : _gazeFullFrames[_gazeRow * 3 + _gazeColumn];
                 if (_musicNodFrameIndex == safeIndex &&
@@ -2076,7 +2340,7 @@ namespace DesktopPetPlayer
                 return;
             }
 
-            BitmapImage image = _assets.Get(assetName);
+            BitmapSource image = _assets.Get(assetName);
             _idleLayer.Visibility = Visibility.Collapsed;
             _poseImage.Source = image;
             PlaceOnStage(_poseImage, image);
@@ -2106,7 +2370,7 @@ namespace DesktopPetPlayer
         public double Scale = 0.78;
         public bool Topmost = true;
         public bool AutonomyPaused;
-        public bool MusicReactiveEnabled = true;
+        public bool MusicReactiveEnabled;
         public double MusicReactiveStrength = 1.0;
 
         private static string SettingsDirectory
@@ -2173,7 +2437,9 @@ namespace DesktopPetPlayer
                     {
                         settings.AutonomyPaused = flag;
                     }
-                    else if (key == "musicReactiveEnabled" && bool.TryParse(value, out flag))
+                    // 1.0 的鍵是 musicReactiveEnabled，當時預設開而且每次結束都會寫入，
+                    // 不代表使用者選過。換鍵名讓升級上來的人也回到預設關閉。
+                    else if (key == "musicReactiveOptIn" && bool.TryParse(value, out flag))
                     {
                         settings.MusicReactiveEnabled = flag;
                     }
@@ -2203,7 +2469,7 @@ namespace DesktopPetPlayer
                     "scale=" + Scale.ToString(CultureInfo.InvariantCulture),
                     "topmost=" + Topmost.ToString(CultureInfo.InvariantCulture),
                     "autonomyPaused=" + AutonomyPaused.ToString(CultureInfo.InvariantCulture),
-                    "musicReactiveEnabled=" +
+                    "musicReactiveOptIn=" +
                         MusicReactiveEnabled.ToString(CultureInfo.InvariantCulture),
                     "musicReactiveStrength=" +
                         MusicReactiveStrength.ToString(CultureInfo.InvariantCulture)
@@ -2271,6 +2537,10 @@ namespace DesktopPetPlayer
 
     internal static class ErrorLog
     {
+        // 給使用者看的位置，不含使用者名稱。
+        public const string DisplayPath = @"%LOCALAPPDATA%\DesktopPetPlayer\error.log";
+        private const long MaxLogBytes = 1024L * 1024;
+
         public static string LogPath
         {
             get
@@ -2290,6 +2560,11 @@ namespace DesktopPetPlayer
                 if (!string.IsNullOrEmpty(directory))
                 {
                     Directory.CreateDirectory(directory);
+                }
+                FileInfo existing = new FileInfo(LogPath);
+                if (existing.Exists && existing.Length > MaxLogBytes)
+                {
+                    existing.Delete();
                 }
                 File.AppendAllText(LogPath,
                     DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) +
